@@ -1,0 +1,28 @@
+# AI Recruitment System
+# pip install -r requirements.txt
+
+# ── LangChain ─────────────────────────────────────────────────────────────────
+langchain>=0.2.0
+langchain-core>=0.2.0
+langchain-community>=0.2.0
+langgraph>=0.1.19
+
+# ── Google Gemini (FREE — gemini-2.5-flash + text-embedding-004) ──────────────
+langchain-google-genai>=1.0.6
+google-generativeai>=0.7.0
+
+# ── Pinecone Vector DB ────────────────────────────────────────────────────────
+pinecone>=5.0.0
+
+# ── SQLite (built into Python — no install needed) ───────────────────────────
+# sqlite3 is part of Python standard library
+
+# ── PDF Parsing ───────────────────────────────────────────────────────────────
+pypdf>=4.2.0
+
+# ── Frontend ──────────────────────────────────────────────────────────────────
+streamlit>=1.35.0
+pandas>=2.2.0
+
+# ── Utilities ─────────────────────────────────────────────────────────────────
+numpy>=1.26.0

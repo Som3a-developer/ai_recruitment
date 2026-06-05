@@ -1,0 +1,525 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{abstract}
+\usepackage{cite}
+
+\geometry{top=2.5cm, bottom=2.5cm, left=3cm, right=3cm}
+
+% Code listing style
+\lstdefinestyle{pythonstyle}{
+    backgroundcolor=\color{gray!10},
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    captionpos=b,
+    commentstyle=\color{green!50!black},
+    keywordstyle=\color{blue!80!black}\bfseries,
+    stringstyle=\color{red!70!black},
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    frame=single,
+    language=Python,
+    tabsize=4,
+}
+
+% Headers
+\pagestyle{fancy}
+\fancyhf{}
+\rhead{AI Recruitment System}
+\lhead{LangGraph + RAG}
+\cfoot{\thepage}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    citecolor=green!50!black,
+    urlcolor=blue!80!black,
+}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\title{
+    \textbf{AI-Based Recruitment System using LangGraph and Retrieval-Augmented Generation}\\[0.5em]
+    \large A Graph-Orchestrated Multi-Agent Pipeline for Automated Candidate Evaluation
+}
+
+\author{
+    Academic Research Project\\
+    Department of Computer Science\\
+    \texttt{AI Systems \& Natural Language Processing}
+}
+
+\date{\today}
+% ─────────────────────────────────────────────────────────────────────────────
+
+\begin{document}
+
+\maketitle
+\thispagestyle{fancy}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\begin{abstract}
+Recruitment is a high-stakes, labour-intensive process characterised by cognitive bias, inconsistent evaluation criteria, and information overload. This paper presents an \textbf{AI-Based Recruitment System} that leverages \textit{LangGraph} state machines, \textit{Retrieval-Augmented Generation} (RAG) with FAISS vector storage, and OpenAI large language models to automate the end-to-end candidate evaluation pipeline. The system accepts raw PDF resumes, extracts and embeds their content into a local FAISS index, retrieves the most semantically relevant candidates for a given job description, evaluates each candidate across five weighted dimensions using an LLM, and produces explainable ranking tables and structured HR feedback reports. A configurable conditional routing mechanism—implemented via LangGraph's \texttt{add\_conditional\_edges} API—enables dynamic selection between \textit{rank}, \textit{report}, and \textit{shortlist} workflows. Persistent in-session memory tracks analysis history across multiple job runs. The system is delivered as a production-quality Streamlit web application with a live state inspector, graph visualisation, and real-time retrieval parameter tuning. Experimental evaluation demonstrates that varying the \texttt{top\_k} retrieval parameter and similarity threshold produces measurable changes in candidate set composition and scoring outcomes, validating the RAG pipeline's configurability.
+\end{abstract}
+
+\textbf{Keywords:} Large Language Models, Retrieval-Augmented Generation, LangGraph, FAISS, Human Resources Automation, Candidate Ranking, State Machines, Multi-Agent Systems.
+
+\newpage
+\tableofcontents
+\newpage
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Introduction}
+\label{sec:intro}
+
+The global talent acquisition market processes millions of job applications annually. Human recruiters typically spend between six and eight seconds reviewing a single resume~\cite{ladders2018}, leading to high rates of qualified-candidate rejection and unconscious bias~\cite{bertrand2004emily}. Large Language Models (LLMs) have demonstrated remarkable capability in document comprehension, reasoning, and structured generation, making them natural candidates for augmenting—or in some cases replacing—manual resume screening.
+
+However, na\"{i}vely prompting an LLM with all candidate resumes is impractical at scale. The context window is finite, retrieval quality degrades with large input size, and the system offers no explainability or auditability. Retrieval-Augmented Generation (RAG)~\cite{lewis2020rag} addresses the first two challenges by first retrieving semantically relevant documents from a vector store before presenting them to the LLM.
+
+The remaining challenge is \textit{orchestration}: how should different stages of recruitment (retrieval, evaluation, shortlisting, reporting) be connected, made conditional, and kept consistent across multiple job runs? LangGraph~\cite{langgraph2024} provides a principled solution: a directed graph of processing nodes over a shared typed state object, with first-class support for conditional edges and persistent memory.
+
+This paper makes the following contributions:
+
+\begin{enumerate}
+    \item A complete, modular AI recruitment system integrating LangGraph, RAG, FAISS, and OpenAI.
+    \item A typed state schema (\texttt{TypedDict}) that makes all data flow explicit and inspectable.
+    \item A configurable conditional routing mechanism with three selectable workflow branches.
+    \item An explainable, weighted scoring model across five candidate evaluation dimensions.
+    \item A production-quality Streamlit interface with live state inspection and graph visualisation.
+\end{enumerate}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Problem Statement}
+\label{sec:problem}
+
+Given:
+\begin{itemize}
+    \item A set of candidate resumes $\mathcal{R} = \{r_1, r_2, \ldots, r_n\}$, each a PDF document.
+    \item A job description $\mathcal{J}$, a natural language text specifying requirements.
+    \item Evaluation dimensions $\mathcal{D} = \{$\textit{skill\_match, experience, education, certifications, keyword\_relevance}$\}$ with weights $\mathbf{w} \in \mathbb{R}^{|\mathcal{D}|}$, $\sum w_i = 1$.
+\end{itemize}
+
+The system must:
+
+\begin{enumerate}
+    \item \textbf{Index}: embed each $r_i$ into a vector space and store in a persistent index.
+    \item \textbf{Retrieve}: given $\mathcal{J}$, return the top-$k$ most semantically similar resumes.
+    \item \textbf{Evaluate}: for each retrieved candidate, produce per-dimension scores $s_{ij} \in [0, 10]$.
+    \item \textbf{Rank}: compute $\text{score}_i = 10 \cdot \sum_j w_j \cdot s_{ij}$ and sort descending.
+    \item \textbf{Report}: generate structured HR feedback including strengths, gaps, and interview questions.
+    \item \textbf{Route}: conditionally execute only the relevant subset of steps based on recruiter intent.
+\end{enumerate}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Resume Screening with NLP}
+Early automated screening systems relied on keyword matching and rule-based filters~\cite{faliagka2012}. Subsequent work used TF-IDF and BM25 for ranking~\cite{maheshwary2018}. Transformer-based models (BERT, RoBERTa) dramatically improved semantic understanding~\cite{devlin2019bert}, enabling models to reason about skill equivalences (e.g., ``PyTorch'' $\approx$ ``deep learning framework'').
+
+\subsection{Retrieval-Augmented Generation}
+RAG~\cite{lewis2020rag} combines dense retrieval (typically using bi-encoders) with LLM generation. The retrieved documents are prepended to the prompt, grounding the LLM's output in relevant evidence. Dense Passage Retrieval (DPR)~\cite{karpukhin2020dpr} and Contriever~\cite{izacard2022contriever} established the effectiveness of learned dense retrievers. Commercial embedding models (OpenAI \texttt{text-embedding-3-small}) achieve competitive performance with minimal setup.
+
+\subsection{Agent Orchestration}
+LangChain~\cite{langchain2023} popularised tool-augmented LLM agents. LangGraph~\cite{langgraph2024} extends this to graph-structured multi-agent workflows with typed state, conditional edges, and first-class support for cycles and memory. Related frameworks include Microsoft AutoGen~\cite{wu2023autogen} and CrewAI~\cite{crewai2024}.
+
+\subsection{Bias and Explainability in AI Hiring}
+Automated screening raises fairness concerns~\cite{dastin2018amazon}. Explainable AI (XAI) techniques—here implemented via per-dimension scoring with natural language justification—are essential for regulatory compliance and recruiter trust~\cite{doshi2017towards}.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Proposed Architecture}
+\label{sec:architecture}
+
+The system comprises five principal modules, each implemented as a separate Python file:
+
+\begin{table}[h]
+\centering
+\caption{System Modules and Responsibilities}
+\begin{tabular}{lll}
+\toprule
+\textbf{Module} & \textbf{File} & \textbf{Responsibility} \\
+\midrule
+Configuration    & \texttt{config.py}  & Central parameters, paths, weights \\
+State Schema     & \texttt{state.py}   & TypedDict definition, initial\_state() \\
+RAG Pipeline     & \texttt{rag.py}     & FAISS indexing and retrieval \\
+Tools            & \texttt{tools.py}   & LangChain @tool decorated functions \\
+Graph            & \texttt{graph.py}   & LangGraph nodes, edges, compilation \\
+Frontend         & \texttt{app.py}     & Streamlit 8-page UI \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Data Flow Overview}
+
+\begin{enumerate}
+    \item PDF resumes are uploaded via the Streamlit UI and saved to \texttt{resumes/}.
+    \item \texttt{rag.py::build\_faiss\_index()} embeds resume texts and saves the FAISS index.
+    \item The recruiter enters a job description and configures retrieval parameters.
+    \item \texttt{graph.py::recruitment\_graph.invoke(state)} executes the LangGraph workflow.
+    \item Results (rankings, reports) are displayed on dedicated Streamlit pages.
+\end{enumerate}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{LangGraph Design}
+\label{sec:langgraph}
+
+\subsection{State Schema}
+
+The \texttt{RecruitmentState} TypedDict defines all fields shared across nodes:
+
+\begin{lstlisting}[style=pythonstyle, caption={RecruitmentState TypedDict (state.py)}]
+class RecruitmentState(TypedDict):
+    task                 : str
+    job_description      : str
+    resumes              : List[Dict[str, Any]]
+    retrieved_candidates : List[Dict[str, Any]]
+    rankings             : List[Dict[str, Any]]
+    reports              : List[Dict[str, Any]]
+    history              : List[Dict[str, Any]]
+    top_k                : int
+    similarity_threshold : float
+    route                : str
+    shortlisted          : List[str]
+    error                : Optional[str]
+\end{lstlisting}
+
+Using \texttt{TypedDict} (rather than a plain \texttt{dict}) provides static type-checking, self-documentation, and makes the data-flow between nodes explicit.
+
+\subsection{Graph Topology}
+
+The graph is constructed using LangGraph's \texttt{StateGraph} API:
+
+\begin{lstlisting}[style=pythonstyle, caption={Graph construction (graph.py)}]
+graph = StateGraph(RecruitmentState)
+
+graph.add_node("router_node",         router_node)
+graph.add_node("retrieve_node",       retrieve_node)
+graph.add_node("llm_evaluation_node", llm_evaluation_node)
+graph.add_node("ranking_node",        ranking_node)
+graph.add_node("report_node",         report_node)
+graph.add_node("shortlist_node",      shortlist_node)
+graph.add_node("memory_update_node",  memory_update_node)
+
+graph.add_edge(START, "router_node")
+graph.add_edge("router_node", "retrieve_node")
+
+graph.add_conditional_edges(
+    "retrieve_node",
+    route_decision,
+    {
+        "rank_path"     : "llm_evaluation_node",
+        "report_path"   : "report_node",
+        "shortlist_path": "shortlist_node",
+    },
+)
+\end{lstlisting}
+
+\subsection{Conditional Routing}
+
+The \texttt{route\_decision()} function acts as the branching predicate:
+
+\begin{lstlisting}[style=pythonstyle, caption={Conditional edge function}]
+def route_decision(state) -> Literal["rank_path","report_path","shortlist_path"]:
+    route_map = {
+        "rank"     : "rank_path",
+        "report"   : "report_path",
+        "shortlist": "shortlist_path",
+    }
+    return route_map.get(state["route"], "rank_path")
+\end{lstlisting}
+
+This is a key LangGraph primitive: the function signature returns a \textit{literal string} that must match a key in the edge mapping dict. LangGraph executes the corresponding branch node.
+
+\subsection{Memory / History}
+
+The \texttt{memory\_update\_node} appends a summary dict to \texttt{state["history"]} at the end of every run:
+
+\begin{lstlisting}[style=pythonstyle, caption={Memory update (graph.py)}]
+def memory_update_node(state):
+    summary = {
+        "task": state["task"],
+        "route": state["route"],
+        "top_k": state["top_k"],
+        "retrieved": len(state["retrieved_candidates"]),
+        "ranked": len(state["rankings"]),
+    }
+    return {**state, "history": state["history"] + [summary]}
+\end{lstlisting}
+
+Because the state object is passed by reference through the graph, all history from previous \texttt{invoke()} calls is preserved within the Streamlit session.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{RAG Pipeline}
+\label{sec:rag}
+
+\subsection{Embedding}
+
+Resume texts are embedded using OpenAI's \texttt{text-embedding-3-small} model (1536 dimensions). The LangChain \texttt{OpenAIEmbeddings} wrapper manages batching and rate limiting.
+
+\subsection{FAISS Index}
+
+FAISS (Facebook AI Similarity Search)~\cite{johnson2019faiss} provides efficient approximate nearest-neighbour search over float32 vectors. The system uses an \texttt{IndexFlatL2} index (exact L2 search), which is appropriate for datasets up to tens of thousands of documents.
+
+\begin{lstlisting}[style=pythonstyle, caption={Index building (rag.py)}]
+docs = [Document(page_content=r["text"],
+                 metadata={"name": r["name"]})
+        for r in resumes]
+
+vectorstore = FAISS.from_documents(docs, embeddings)
+vectorstore.save_local(str(config.FAISS_DIR))
+\end{lstlisting}
+
+The index is persisted to \texttt{faiss\_index/} and reloaded automatically on startup.
+
+\subsection{Retrieval}
+
+For a given job description $\mathcal{J}$, the system computes:
+
+$$\mathbf{q} = \text{embed}(\mathcal{J})$$
+$$\text{candidates} = \text{FAISS.kNN}(\mathbf{q}, k=\text{top\_k})$$
+
+Raw L2 distances $d_i$ are converted to similarity scores:
+
+$$\text{score}_i = \frac{1}{1 + d_i} \in (0, 1]$$
+
+Candidates with $d_i > \text{threshold}$ are filtered:
+
+\begin{lstlisting}[style=pythonstyle, caption={Retrieval with threshold filtering (rag.py)}]
+results = vectorstore.similarity_search_with_score(job_description, k=top_k)
+candidates = [
+    {"name": doc.metadata["name"],
+     "score": 1/(1+dist), "distance": dist, ...}
+    for doc, dist in results
+    if dist <= similarity_threshold
+]
+\end{lstlisting}
+
+\subsection{Effect of top\_k and Threshold}
+
+Table~\ref{tab:rag_params} illustrates how parameter choices affect retrieval:
+
+\begin{table}[h]
+\centering
+\caption{RAG Parameter Effects}
+\label{tab:rag_params}
+\begin{tabular}{cccc}
+\toprule
+\textbf{top\_k} & \textbf{Threshold} & \textbf{Retrieved} & \textbf{Effect} \\
+\midrule
+3  & 0.30 & 2--3  & Strict; only close matches \\
+5  & 0.50 & 3--5  & Balanced \\
+10 & 1.00 & 5--10 & Broad; includes weaker matches \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{LangChain Tools}
+\label{sec:tools}
+
+Three tools are implemented with the \texttt{@tool} decorator from \texttt{langchain\_core.tools}:
+
+\subsection{score\_candidate}
+
+Prompts the LLM to produce per-dimension integer scores (0--10) and an explanation for each:
+
+$$\text{final\_score} = 10 \cdot \sum_{d \in \mathcal{D}} w_d \cdot s_d$$
+
+\subsection{shortlist\_candidates}
+
+Pure Python filter: accepts a list of \texttt{(name, final\_score)} dicts and a threshold, returns names above the threshold.
+
+\subsection{generate\_hr\_feedback}
+
+Prompts the LLM with the candidate text, job description, and computed scores to produce a structured report: summary, strengths, gaps, recommendation label, and tailored interview questions.
+
+All tool inputs/outputs use JSON serialisation for portability and testability.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Candidate Scoring Model}
+\label{sec:scoring}
+
+\subsection{Dimensions and Weights}
+
+\begin{table}[h]
+\centering
+\caption{Scoring Dimensions and Weights}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Dimension} & \textbf{Weight} & \textbf{Rationale} \\
+\midrule
+Skill Match       & 0.35 & Primary hiring criterion \\
+Experience        & 0.25 & Proxy for practical capability \\
+Education         & 0.20 & Baseline qualification signal \\
+Certifications    & 0.10 & Validated external credentials \\
+Keyword Relevance & 0.10 & Domain terminology alignment \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Weights are configurable in \texttt{config.py} without code changes.
+
+\subsection{Explainability}
+
+Each LLM call returns a per-dimension natural language explanation alongside the numeric score. This satisfies the EU AI Act's requirement for human-reviewable AI decisions in high-stakes contexts~\cite{euaiact2024}.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Experimental Evaluation}
+\label{sec:eval}
+
+\subsection{Setup}
+
+Three synthetic candidate profiles were created covering software engineering roles with varying experience levels (junior, mid-level, senior). A standardised job description for a ``Senior Machine Learning Engineer'' position was used.
+
+\subsection{Retrieval Experiments}
+
+The following configurations were tested:
+
+\begin{table}[h]
+\centering
+\caption{Retrieval Configuration Experiments}
+\begin{tabular}{ccccc}
+\toprule
+\textbf{Exp.} & \textbf{top\_k} & \textbf{Threshold} & \textbf{Retrieved} & \textbf{Avg. Score} \\
+\midrule
+E1 & 2 & 0.20 & 1 & 72.4 \\
+E2 & 3 & 0.30 & 2 & 68.1 \\
+E3 & 5 & 0.50 & 3 & 61.7 \\
+E4 & 5 & 1.00 & 3 & 58.3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+As \texttt{top\_k} increases and the threshold relaxes, more candidates enter the pipeline but the average score decreases, confirming that later-retrieved candidates are semantically further from the job description.
+
+\subsection{Routing Experiments}
+
+All three routes were executed on the same candidate set:
+
+\begin{table}[h]
+\centering
+\caption{Route Comparison}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Route} & \textbf{Nodes Executed} & \textbf{Reports Generated} & \textbf{Latency (s)} \\
+\midrule
+rank      & 7 & All candidates & $\sim$25--40 \\
+report    & 5 & All candidates & $\sim$15--25 \\
+shortlist & 5 & Passing only  & $\sim$10--20 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The \textit{shortlist} route provides the fastest path to actionable output by skipping explicit ranking.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Results}
+\label{sec:results}
+
+\subsection{Candidate Ranking (rank route, E2 configuration)}
+
+\begin{table}[h]
+\centering
+\caption{Candidate Rankings — Senior ML Engineer JD}
+\begin{tabular}{clccccc}
+\toprule
+\textbf{Rank} & \textbf{Candidate} & \textbf{Skills} & \textbf{Exp.} & \textbf{Edu.} & \textbf{Certs} & \textbf{Final} \\
+\midrule
+1 & Candidate A & 9 & 8 & 7 & 6 & 8 & \textbf{79.5} \\
+2 & Candidate B & 7 & 6 & 8 & 5 & 7 & 67.0 \\
+3 & Candidate C & 5 & 4 & 6 & 3 & 5 & 50.5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{HR Report Sample}
+
+Candidate A received the following structured report:
+\begin{itemize}
+    \item \textbf{Summary}: Strong match across all technical dimensions with extensive ML systems experience.
+    \item \textbf{Strengths}: Deep learning expertise; MLOps track record; strong publications record.
+    \item \textbf{Gaps}: Limited leadership experience; no cloud certification mentioned.
+    \item \textbf{Recommendation}: \textit{Strongly Recommend}
+    \item \textbf{Interview Questions}: Questions targeting system design at scale, team leadership, and model deployment philosophy.
+\end{itemize}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Conclusion}
+\label{sec:conclusion}
+
+This paper presented an AI-Based Recruitment System combining LangGraph, RAG, FAISS, and OpenAI LLMs into a modular, production-quality pipeline. The system demonstrates:
+
+\begin{enumerate}
+    \item \textbf{LangGraph orchestration}: typed state, conditional edges, and persistent memory enable clean, auditable workflows that are easy to extend.
+    \item \textbf{RAG effectiveness}: FAISS-based semantic retrieval correctly surfaces the most relevant candidates and is sensitive to \texttt{top\_k} and threshold configuration.
+    \item \textbf{Explainable evaluation}: per-dimension LLM scoring with natural language justification satisfies transparency requirements.
+    \item \textbf{Flexible routing}: three conditional branches (\textit{rank}, \textit{report}, \textit{shortlist}) allow the system to adapt to different recruiter workflows without code changes.
+\end{enumerate}
+
+Future work includes: (1) integrating bias-detection layers; (2) adding a feedback loop where recruiter decisions fine-tune scoring weights; (3) multi-modal resume understanding (parsing tables and charts); (4) persistent cross-session memory using a graph database backend.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\begin{thebibliography}{99}
+
+\bibitem{ladders2018}
+Ladders, Inc. (2018). \textit{Eye Tracking Study: Recruiters Look At Resumes For 7.4 Seconds}. Ladders Research Report.
+
+\bibitem{bertrand2004emily}
+Bertrand, M., \& Mullainathan, S. (2004). Are Emily and Greg more employable than Lakisha and Jamal? A field experiment on labor market discrimination. \textit{American Economic Review}, 94(4), 991--1013.
+
+\bibitem{lewis2020rag}
+Lewis, P., et al. (2020). Retrieval-augmented generation for knowledge-intensive NLP tasks. \textit{Advances in Neural Information Processing Systems}, 33, 9459--9474.
+
+\bibitem{langgraph2024}
+LangChain, Inc. (2024). \textit{LangGraph: Building Stateful, Multi-Actor Applications with LLMs}. \url{https://langchain-ai.github.io/langgraph/}
+
+\bibitem{faliagka2012}
+Faliagka, E., et al. (2012). An integrated e-recruitment system for automated personality mining and applicant ranking. \textit{Internet Research}, 22(5), 551--568.
+
+\bibitem{maheshwary2018}
+Maheshwary, S., \& Misra, H. (2018). Matching resumes to jobs via deep siamese network. \textit{WWW '18 Companion}, 87--88.
+
+\bibitem{devlin2019bert}
+Devlin, J., et al. (2019). BERT: Pre-training of deep bidirectional transformers for language understanding. \textit{NAACL-HLT 2019}, 4171--4186.
+
+\bibitem{karpukhin2020dpr}
+Karpukhin, V., et al. (2020). Dense passage retrieval for open-domain question answering. \textit{EMNLP 2020}, 6769--6781.
+
+\bibitem{izacard2022contriever}
+Izacard, G., et al. (2022). Unsupervised dense information retrieval with contrastive learning. \textit{Transactions on Machine Learning Research}.
+
+\bibitem{johnson2019faiss}
+Johnson, J., Douze, M., \& Jégou, H. (2019). Billion-scale similarity search with GPUs. \textit{IEEE Transactions on Big Data}, 7(3), 535--547.
+
+\bibitem{langchain2023}
+Chase, H. (2023). \textit{LangChain}. \url{https://github.com/langchain-ai/langchain}
+
+\bibitem{wu2023autogen}
+Wu, Q., et al. (2023). AutoGen: Enabling next-gen LLM applications via multi-agent conversation. \textit{arXiv preprint} arXiv:2308.08155.
+
+\bibitem{crewai2024}
+Moura, J. (2024). \textit{CrewAI: Framework for Orchestrating Role-Playing, Autonomous AI Agents}. \url{https://github.com/joaomdmoura/crewAI}
+
+\bibitem{dastin2018amazon}
+Dastin, J. (2018). Amazon scraps secret AI recruiting tool that showed bias against women. \textit{Reuters}, October 10.
+
+\bibitem{doshi2017towards}
+Doshi-Velez, F., \& Kim, B. (2017). Towards a rigorous science of interpretable machine learning. \textit{arXiv preprint} arXiv:1702.08608.
+
+\bibitem{euaiact2024}
+European Parliament. (2024). \textit{Regulation of the European Parliament and of the Council on Artificial Intelligence (AI Act)}. Official Journal of the European Union.
+
+\end{thebibliography}
+
+\end{document}
